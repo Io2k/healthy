@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="description" content="Healthy — family workout tracker. Routines, logging, PRs, partner workouts." />
+<title>Healthy — Workout Tracker</title>
+<link rel="stylesheet" href="style.css?v=1" />
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<!-- ============================== AUTH ============================== -->
+<div id="authView" class="authwrap hidden">
+  <div class="logo" style="text-align:center;font-size:40px">Health<span>y</span></div>
+  <p class="sub" style="text-align:center;margin:4px 0 20px">Family workout tracker. Sign in to lift.</p>
+  <div class="card">
+    <div class="chips" style="margin-bottom:14px">
+      <button class="chip on" id="tabSignIn" type="button">Sign in</button>
+      <button class="chip" id="tabSignUp" type="button">Create account</button>
+    </div>
+    <form id="authForm">
+      <div class="lbl">Email</div>
+      <input id="authEmail" type="email" autocomplete="email" required placeholder="you@example.com" />
+      <div class="lbl">Password</div>
+      <input id="authPassword" type="password" autocomplete="current-password" required placeholder="Password" />
+      <div style="height:14px"></div>
+      <button class="btn" id="authSubmit" type="submit">Sign in</button>
+      <div class="status info" id="authStatus" aria-live="polite"></div>
+    </form>
+  </div>
+  <footer>Exercise animations by AscendAPI / ExerciseDB (oss.exercisedb.dev),<br/>used under their non-commercial terms.</footer>
+</div>
+
+<!-- ============================== APP ============================== -->
+<div id="appView" class="hidden">
+  <div class="wrap">
+    <header class="top">
+      <div>
+        <div class="logo">Health<span>y</span></div>
+        <div class="sub" id="userLine"></div>
+      </div>
+      <button class="btn secondary small" id="signOutBtn" type="button">Sign out</button>
+    </header>
+
+    <!-- HOME -->
+    <section id="view-home">
+      <div class="card hidden" id="activeCard"></div>
+      <div class="card">
+        <h2>Built-in workouts</h2>
+        <div id="builtinList"></div>
+        <div class="status info" id="homeStatus" aria-live="polite"></div>
+      </div>
+      <div class="card">
+        <h2>Generate a workout</h2>
+        <div class="lbl">Focus</div>
+        <div class="chips" id="genFocus"></div>
+        <div class="lbl">Time</div>
+        <div class="chips" id="genTime"></div>
+        <div style="height:12px"></div>
+        <button class="btn" id="genBtn" type="button">Generate</button>
+        <div id="genPreview"></div>
+        <div class="status info" id="genStatus" aria-live="polite"></div>
+      </div>
+      <div class="card">
+        <h2>Partner workout</h2>
+        <p class="sub" style="margin-top:0">Start any workout, then tap <b>Partner code</b> in the session to get a code your partner enters here.</p>
+        <div class="row">
+          <input id="joinCode" placeholder="Code, e.g. HLT-4821" autocapitalize="characters" />
+          <button class="btn" id="joinBtn" type="button" style="flex:0 0 110px">Join</button>
+        </div>
+        <div class="status info" id="joinStatus" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ROUTINES -->
+    <section id="view-routines" class="hidden">
+      <div class="card">
+        <h2>My routines</h2>
+        <div id="routineList"></div>
+        <div class="status info" id="routineStatus" aria-live="polite"></div>
+      </div>
+      <button class="btn" id="newRoutineBtn" type="button">+ New routine</button>
+      <div id="routineEditor"></div>
+    </section>
+
+    <!-- EXERCISES -->
+    <section id="view-exercises" class="hidden">
+      <div class="card">
+        <h2>Exercise library</h2>
+        <input id="exSearch" placeholder="Search exercises…" />
+        <div class="lbl">Muscle group</div>
+        <div class="chips" id="exMuscleChips"></div>
+        <div id="exList"></div>
+        <div class="status info" id="exStatus" aria-live="polite"></div>
+      </div>
+      <div class="card">
+        <h2>Add custom exercise</h2>
+        <div class="lbl">Name</div>
+        <input id="customName" placeholder="e.g. Incline Bench Press (Barbell)" />
+        <div class="row">
+          <div><div class="lbl">Muscle</div><select id="customMuscle"></select></div>
+          <div><div class="lbl">Equipment</div><select id="customEquip"></select></div>
+        </div>
+        <div style="height:12px"></div>
+        <button class="btn" id="customAddBtn" type="button">Add exercise</button>
+        <div class="status info" id="customStatus" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- SESSION -->
+    <section id="view-session" class="hidden">
+      <div id="sessionRoot"></div>
+    </section>
+
+    <!-- STATS -->
+    <section id="view-stats" class="hidden">
+      <div id="statsRoot"></div>
+      <div class="card">
+        <h2>Import Hevy history</h2>
+        <p class="sub" style="margin-top:0">Upload your Hevy <b>workout_data.csv</b> export. History, records and PRs import under your account; routines are not imported. Re-importing the same file is safe — duplicates are skipped.</p>
+        <input id="importFile" type="file" accept=".csv,text/csv" />
+        <div style="height:12px"></div>
+        <button class="btn" id="importBtn" type="button">Import</button>
+        <div class="status info" id="importStatus" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <footer>Healthy · family use only<br/>
+    Exercise animations by AscendAPI / ExerciseDB (oss.exercisedb.dev), used under their non-commercial terms.</footer>
+  </div>
+
+  <nav class="tabs" id="tabBar">
+    <button data-view="home" class="on" type="button"><span class="ic">⌂</span>Home</button>
+    <button data-view="routines" type="button"><span class="ic">☰</span>Routines</button>
+    <button data-view="exercises" type="button"><span class="ic">◍</span>Exercises</button>
+    <button data-view="session" type="button"><span class="ic">▶</span>Workout</button>
+    <button data-view="stats" type="button"><span class="ic">▦</span>Stats</button>
+  </nav>
+</div>
+
+<div id="modalRoot"></div>
+<script src="app.js?v=1"></script>
+</body>
+</html>
