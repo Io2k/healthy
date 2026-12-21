@@ -403,19 +403,25 @@ function openRoutineEditor(routine) {
     items: routine ? (routine.routine_exercises || []).sort((a, b) => a.position - b.position)
       .map(i => ({ exercise_id: i.exercise_id, sets: i.target_sets, reps: i.target_reps, superset_group: i.superset_group })) : []
   };
+  ssNormalize(draft.items);
   const root = $("routineEditor");
   function draw() {
     root.innerHTML = `<div class="card"><h2>${draft.id ? "Edit routine" : "New routine"}</h2>
       <div class="lbl">Name</div><input id="reName" value="${esc(draft.name)}" placeholder="Routine name" />
       <div class="lbl">Exercises</div>
-      <div id="reItems">${draft.items.map((it, i) => {
+      <div id="reItems">${(() => { const labels = ssLabels(draft.items);
+        return draft.items.map((it, i) => {
         const ex = state.exById[it.exercise_id];
-        return `<div class="exrow">${thumbHTML(ex)}<div class="grow"><div class="nm">${esc(ex ? ex.name : "?")}</div>
-          <div class="meta">${it.sets} × ${esc(it.reps)}${it.superset_group != null ? " · superset " + (it.superset_group + 1) : ""}</div></div>
-          <button class="iconbtn" data-reup="${i}" type="button">↑</button>
-          <button class="iconbtn" data-ress="${i}" type="button" title="Toggle superset with next">SS</button>
-          <button class="iconbtn" data-rerm="${i}" type="button">×</button></div>`;
-      }).join("") || '<p class="sub">Add exercises below.</p>'}</div>
+        const linked = ssLinked(draft.items, i);
+        return `<div class="ss-item ${labels[i] ? "ss-in" : ""} ${linked ? "ss-linknext" : ""}">
+          <div class="exrow">${thumbHTML(ex)}<div class="grow"><div class="nm">${labels[i] ? `<span class="ss-badge">${labels[i]}</span> ` : ""}${esc(ex ? ex.name : "?")}</div>
+          <div class="meta">${it.sets} × ${esc(it.reps)}${labels[i] ? " · superset " + labels[i] : ""}</div></div>
+          <button class="iconbtn" data-reup="${i}" type="button" aria-label="Move up">↑</button>
+          <button class="iconbtn" data-rerm="${i}" type="button" aria-label="Remove">×</button></div>
+          ${i < draft.items.length - 1 ? ssToggleHTML(linked, `data-ress="${i}"`) : ""}
+        </div>`;
+      }).join(""); })() || '<p class="sub">Add exercises below.</p>'}</div>
+      <p class="sub">Superset: link an exercise with the next one — do them back to back, rest after the last in the group. Link two in a row for a group of three.</p>
       <div class="lbl">Add exercise</div>
       <input id="reSearch" placeholder="Search library…" />
       <div id="reResults"></div>
@@ -425,19 +431,15 @@ function openRoutineEditor(routine) {
       <div class="status info" id="reStatus" aria-live="polite"></div></div>`;
     root.scrollIntoView({ behavior: "smooth" });
     $("reName").oninput = e => draft.name = e.target.value;
-    root.querySelectorAll("[data-rerm]").forEach(b => b.onclick = () => { draft.items.splice(+b.dataset.rerm, 1); draw(); });
+    root.querySelectorAll("[data-rerm]").forEach(b => b.onclick = () => {
+      draft.items.splice(+b.dataset.rerm, 1); ssNormalize(draft.items); draw();
+    });
     root.querySelectorAll("[data-reup]").forEach(b => b.onclick = () => {
-      const i = +b.dataset.reup; if (i > 0) { [draft.items[i-1], draft.items[i]] = [draft.items[i], draft.items[i-1]]; draw(); }
+      const i = +b.dataset.reup;
+      if (i > 0) { [draft.items[i-1], draft.items[i]] = [draft.items[i], draft.items[i-1]]; ssNormalize(draft.items); draw(); }
     });
     root.querySelectorAll("[data-ress]").forEach(b => b.onclick = () => {
-      const i = +b.dataset.ress, it = draft.items[i];
-      if (it.superset_group != null) { it.superset_group = null; }
-      else {
-        const g = Math.max(-1, ...draft.items.map(x => x.superset_group ?? -1)) + 1;
-        it.superset_group = g;
-        if (draft.items[i + 1]) draft.items[i + 1].superset_group = g;
-      }
-      draw();
+      ssToggle(draft.items, +b.dataset.ress); draw();
     });
     $("reSearch").oninput = e => {
       const q = e.target.value.trim().toLowerCase();
@@ -616,6 +618,67 @@ function progressOf(userId) {
       if (l.user_id === userId) { total++; if (l.done) done++; }
   return total ? Math.round(100 * done / total) : 0;
 }
+
+/* supersets: a group is a run of consecutive exercises sharing a
+   superset_group. Labels A1/A2, B1/B2... by run order. */
+function ssRuns(items) {
+  const runs = []; let i = 0;
+  while (i < items.length) {
+    const g = items[i].superset_group;
+    if (g == null) { i++; continue; }
+    let j = i;
+    while (j + 1 < items.length && items[j + 1].superset_group === g) j++;
+    if (j > i) runs.push([i, j]);
+    i = j + 1;
+  }
+  return runs;
+}
+function ssLabels(items) {
+  const labels = items.map(() => null);
+  ssRuns(items).forEach(([a, b], r) => {
+    const letter = String.fromCharCode(65 + (r % 26));
+    for (let i = a; i <= b; i++) labels[i] = letter + (i - a + 1);
+  });
+  return labels;
+}
+function ssLinked(items, i) {
+  return i < items.length - 1 && items[i].superset_group != null &&
+    items[i].superset_group === items[i + 1].superset_group;
+}
+/* Reassign clean group ids from current links; singletons become null. */
+function ssNormalize(items) {
+  const links = items.map((_, i) => ssLinked(items, i));
+  let g = 0;
+  items.forEach(it => { it.superset_group = null; });
+  for (let i = 0; i < items.length; i++) {
+    if (!links[i]) continue;
+    let j = i;
+    while (links[j]) j++;
+    for (let k = i; k <= j; k++) items[k].superset_group = g;
+    g++; i = j;
+  }
+  return items;
+}
+function ssToggle(items, i) {
+  const links = items.map((_, k) => ssLinked(items, k));
+  if (i < 0 || i >= items.length - 1) return items;
+  links[i] = !links[i];
+  let g = 0;
+  items.forEach(it => { it.superset_group = null; });
+  for (let k = 0; k < items.length; k++) {
+    if (!links[k]) continue;
+    let j = k;
+    while (links[j]) j++;
+    for (let m = k; m <= j; m++) items[m].superset_group = g;
+    g++; k = j;
+  }
+  return items;
+}
+function ssToggleHTML(linked, attr) {
+  return `<button class="ss-toggle ${linked ? "on" : ""}" ${attr} type="button" aria-pressed="${linked}">${
+    linked ? "✓ Superset with next — tap to unlink" : "⛓ Superset with next"}</button>`;
+}
+
 function renderSession() {
   const root = $("sessionRoot");
   const a = state.active;
@@ -645,7 +708,7 @@ function renderSession() {
       <div id="partnerCodeBox"></div>
       <div class="status info" id="sessionStatus" aria-live="polite"></div>
     </div>
-    ${ses.map(se => sessionExerciseHTML(se)).join("")}
+    ${ses.map((se, i) => sessionExerciseHTML(se, i, ses)).join("")}
     <div class="card"><h3>Add exercise</h3>
       <input id="sessAddSearch" placeholder="Search library…" />
       <div id="sessAddResults"></div>
@@ -677,15 +740,19 @@ function renderSession() {
   };
   bindSessionInputs();
 }
-function sessionExerciseHTML(se) {
+function sessionExerciseHTML(se, idx, ses) {
   const ex = state.exById[se.exercise_id] || { name: "Exercise", muscle_group: "" };
   const p = state.perf[se.exercise_id];
   const mine = mySets(se), theirs = partnerSets(se);
   const a = state.active;
   const partnerName = theirs.length ? (a.names[theirs[0].user_id] || "Partner") : null;
-  return `<div class="card" data-se="${se.id}">
+  const labels = ssLabels(ses || [se]);
+  const label = labels[idx || 0];
+  const linked = ses ? ssLinked(ses, idx) : false;
+  const linkedFromPrev = ses && idx > 0 ? ssLinked(ses, idx - 1) : false;
+  return `<div class="card ${label ? "ss-card" : ""} ${linkedFromPrev ? "ss-cont" : ""} ${linked ? "ss-linknext" : ""}" data-se="${se.id}">
     <div class="exrow" style="border:0;padding-top:0">${thumbHTML(ex)}
-      <div class="grow"><div class="nm">${esc(ex.name)}${se.superset_group != null ? `<span class="ss-badge">superset</span>` : ""}</div>
+      <div class="grow"><div class="nm">${label ? `<span class="ss-badge">${label}</span> ` : ""}${esc(ex.name)}${label ? `<span class="ss-badge">superset ${label}</span>` : ""}</div>
       <div class="meta">${esc(ex.muscle_group)} · ${esc(ex.equipment || "")}</div>
       ${p && p.last ? `<div class="prev">Last: ${p.last.w} lb × ${p.last.r}${p.pr ? ` · PR ${p.pr.w}×${p.pr.r}` : ""}</div>` : ""}</div>
     </div>
@@ -697,6 +764,8 @@ function sessionExerciseHTML(se) {
       <button class="btn secondary small" data-addset="${se.id}" type="button">+ Add set</button>
       <button class="btn secondary small" data-rmset="${se.id}" type="button">− Remove set</button>
     </div>
+    ${ses && idx < ses.length - 1 ? ssToggleHTML(linked, `data-sstoggle="${se.id}"`) : ""}
+    <div class="status info" data-ssstatus="${se.id}" aria-live="polite"></div>
     ${theirs.length ? `<div class="partner-sets"><div class="who">${esc(partnerName)}</div>
       ${theirs.map(l => `<div class="kv"><span>Set ${l.set_index + 1}${l.set_type !== "normal" ? " · " + l.set_type : ""}</span>
         <b>${l.weight_lbs ?? "—"} lb × ${l.reps ?? "—"} ${l.done ? "✓" : ""}</b></div>`).join("")}</div>` : ""}
@@ -745,13 +814,27 @@ function bindSessionInputs() {
     });
     const done = !log.done;
     await saveSet(log, { done, weight_lbs: log.weight_lbs, reps: log.reps });
+    let msg = null, rest = false;
     if (done) {
       const p = state.perf[se.exercise_id];
-      if (p && p.pr && +log.weight_lbs > p.pr.w && log.set_type !== "warmup")
-        setStatus("sessionStatus", "New PR on " + (state.exById[se.exercise_id] || {}).name + " — " + log.weight_lbs + " lb.", "ok");
-      startRest();
+      const isPR = p && p.pr && +log.weight_lbs > p.pr.w && log.set_type !== "warmup";
+      const ses = (state.active.session.session_exercises || []).slice()
+        .sort((x, y) => x.position - y.position);
+      const idx = ses.findIndex(x => x.id === se.id);
+      if (idx >= 0 && ssLinked(ses, idx)) {
+        // mid-superset: straight to the next exercise, no rest timer
+        const nextName = (state.exById[ses[idx + 1].exercise_id] || {}).name || "next exercise";
+        msg = (isPR ? "New PR — " + log.weight_lbs + " lb. " : "") +
+          "Superset: straight to " + nextName + ", no rest.";
+      } else {
+        if (isPR)
+          msg = "New PR on " + (state.exById[se.exercise_id] || {}).name + " — " + log.weight_lbs + " lb.";
+        rest = true;
+      }
     }
     renderSession();
+    if (msg) setStatus("sessionStatus", msg, "ok");
+    if (rest) startRest();
   });
   document.querySelectorAll("[data-settype]").forEach(b => b.onclick = async () => {
     const { log } = findSet(b.dataset.set);
@@ -778,6 +861,38 @@ function bindSessionInputs() {
     if (error) { setStatus("sessionStatus", error.message, "err"); return; }
     se.set_logs = se.set_logs.filter(l => l.id !== last.id);
     renderSession();
+  });
+  document.querySelectorAll("[data-sstoggle]").forEach(b => b.onclick = async () => {
+    const ses = (state.active.session.session_exercises || []).slice()
+      .sort((x, y) => x.position - y.position);
+    const i = ses.findIndex(x => x.id === b.dataset.sstoggle);
+    if (i < 0 || i >= ses.length - 1) return;
+    const wasLinked = ssLinked(ses, i);
+    const before = ses.map(x => x.superset_group ?? null);
+    ssToggle(ses, i);
+    b.disabled = true;
+    let err = null;
+    for (let k = 0; k < ses.length; k++) {
+      if ((ses[k].superset_group ?? null) === before[k]) continue;
+      const { error } = await sb.from("session_exercises")
+        .update({ superset_group: ses[k].superset_group }).eq("id", ses[k].id);
+      if (error) { err = error; break; }
+    }
+    if (err) { // roll back local state to match DB as best we can
+      ses.forEach((x, k) => x.superset_group = before[k]);
+      renderSession();
+      const el = document.querySelector(`[data-ssstatus="${b.dataset.sstoggle}"]`);
+      if (el) { el.textContent = err.message; el.className = "status err"; }
+      return;
+    }
+    const nextName = (state.exById[ses[i + 1].exercise_id] || {}).name || "next exercise";
+    renderSession();
+    const el = document.querySelector(`[data-ssstatus="${b.dataset.sstoggle}"]`);
+    if (el) {
+      el.textContent = wasLinked ? "Unlinked from " + nextName + "."
+        : "Superset with " + nextName + " — no rest between, rest after the last in the group.";
+      el.className = "status ok";
+    }
   });
 }
 async function addSessionExercise(exerciseId) {
@@ -860,6 +975,8 @@ function startSync() {
             renderRestBar();
           })
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "session_exercises",
+          filter: "session_id=eq." + sid }, () => refreshSession())
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "session_exercises",
           filter: "session_id=eq." + sid }, () => refreshSession())
       .subscribe();
   } catch (e) { /* polling covers it */ }
