@@ -1,0 +1,12 @@
+# Healthy — Changelog
+
+## Dec 22, 2026
+- **Stats bar:** the home screen now opens with your day streak, workouts this week, and all-time total, with a Stats link.
+- **Undo a set:** tap a set's ✓ again to un-check it, fix the weight or reps, then tap ✓ to save.
+- **Rest timer under your exercise:** the countdown now shows right below the exercise you just finished (below the last exercise of a superset), with −15s / +30s / Skip.
+- **Rest timer on/off:** new toggle at the top of the workout — turn it off and checking sets never starts a timer.
+- **Add Exercise page:** "+ Add exercise" in a workout or routine opens a full page with search, filter by primary muscle, filter by equipment available, and sorting.
+
+## Dec 21, 2026
+- **Supersets:** link an exercise with the next one in the routine builder or mid-workout (A1/A2 grouping); no rest between superset partners, rest after the last in the group. Syncs to your partner live.
+- **Healthy launched** at healthy.applifyhq.com: family accounts, partner workouts by share code, 114-exercise library with animations, built-in Push/Pull/Legs/Upper/Full Body routines, generate-a-workout, PRs and stats, and Hevy history import.

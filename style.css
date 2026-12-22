@@ -77,8 +77,8 @@ nav.tabs .ic{display:block;font-size:20px;line-height:1.2}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent2),var(--good))}
 .code{font-size:34px;font-weight:900;letter-spacing:.14em;text-align:center;
   background:var(--panel2);border:1px dashed var(--accent);border-radius:var(--radius);padding:16px 0}
-.timerbar{position:sticky;top:0;z-index:30;background:var(--panel);border:1px solid var(--accent);
-  border-radius:var(--radius);padding:12px 16px;margin-bottom:14px;text-align:center}
+.timerbar{background:var(--panel2);border:1px solid var(--accent);
+  border-radius:var(--radius);padding:12px 16px;margin:10px 0 4px;text-align:center}
 .timerbar .t{font-size:34px;font-weight:900;color:var(--accent);font-variant-numeric:tabular-nums}
 .graph{display:flex;align-items:flex-end;gap:6px;height:96px;padding-top:8px}
 .graph i{flex:1;background:var(--accent2);border-radius:5px 5px 0 0;min-height:3px}
@@ -114,3 +114,20 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px 10px 8px
 .ss-card{border-left:4px solid var(--accent);background:linear-gradient(0deg,rgba(47,129,247,.05),rgba(47,129,247,.05)),var(--panel)}
 .ss-card.ss-cont{margin-top:-8px}
 .ss-card.ss-linknext{margin-bottom:8px}
+
+/* add-exercise picker (full-screen page) */
+.picker{position:fixed;inset:0;z-index:60;background:var(--bg);overflow:auto;
+  padding:16px 14px calc(24px + env(safe-area-inset-bottom));max-width:640px;margin:0 auto}
+.picker-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.picker-head h2{margin:0;font-size:20px}
+.picker select{margin-bottom:4px}
+
+/* home stats bar: streak / this week / total */
+.statsbar{display:flex;align-items:center;gap:16px;background:var(--panel);
+  border:1px solid var(--line);border-radius:18px;padding:16px 18px;margin:0 0 14px}
+.statsbar .flame{flex:0 0 auto}
+.sbstat{color:var(--muted);font-size:15px;white-space:nowrap}
+.sbstat b{color:var(--text);font-size:19px;font-weight:900;margin-right:2px}
+.sblink{margin-left:auto;background:none;border:0;color:var(--accent);
+  font:inherit;font-size:16px;font-weight:800;padding:4px 0 4px 8px;cursor:pointer}
+@media (max-width:400px){.statsbar{gap:11px;padding:14px}.sbstat{font-size:13.5px}.sbstat b{font-size:17px}}

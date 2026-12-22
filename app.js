@@ -16,7 +16,9 @@ const state = {
   user: null, profile: null, exercises: [], exById: {}, exByName: {},
   routines: [], history: [], perf: {}, active: null, authMode: "signin",
   genFocus: "Full Body", genTime: 45, genDraft: null, exMuscle: "All",
-  realtime: null, pollTimer: null, restTick: null
+  realtime: null, pollTimer: null, restTick: null,
+  restEnabled: localStorage.getItem("healthy-rest-enabled") !== "off",
+  restForSe: null, restForSet: null
 };
 
 /* ------------------------------------------------------------ built-ins */
@@ -262,8 +264,34 @@ function showView(v) {
 document.querySelectorAll("#tabBar button").forEach(b =>
   b.onclick = () => showView(b.dataset.view));
 
+/* home stats bar: day streak / this week / total, from loaded history.
+   Finished sessions only (incl. Hevy imports + partner workouts, same set
+   the Stats view counts). Dates are local, by started_at. */
+function renderStatsBar() {
+  if (!$("statsBar")) return;
+  const finished = (state.history || []).filter(s => s.status === "finished");
+  const dayKey = d => d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+  const days = new Set(finished.map(s => dayKey(new Date(s.started_at))));
+  const now = new Date();
+  let streak = 0;
+  const cursor = new Date(now); cursor.setHours(0, 0, 0, 0);
+  if (!days.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1); // yesterday still counts
+  while (days.has(dayKey(cursor))) { streak++; cursor.setDate(cursor.getDate() - 1); }
+  const monday = new Date(now);
+  monday.setDate(now.getDate() - ((now.getDay() + 6) % 7)); monday.setHours(0, 0, 0, 0);
+  const nextMonday = new Date(monday); nextMonday.setDate(monday.getDate() + 7);
+  const week = finished.filter(s => {
+    const d = new Date(s.started_at); return d >= monday && d < nextMonday;
+  }).length;
+  $("sbStreak").textContent = streak;
+  $("sbWeek").textContent = week;
+  $("sbTotal").textContent = finished.length;
+  $("sbStatsLink").onclick = () => showView("stats");
+}
+
 /* ------------------------------------------------------------------- home */
 function renderHome() {
+  renderStatsBar();
   $("builtinList").innerHTML = BUILTINS.map((b, i) => `
     <div class="exrow"><div class="grow"><div class="nm">${esc(b.name)}</div>
     <div class="meta">${esc(b.blurb)} · ${b.items.length} exercises</div></div>
@@ -422,9 +450,7 @@ function openRoutineEditor(routine) {
         </div>`;
       }).join(""); })() || '<p class="sub">Add exercises below.</p>'}</div>
       <p class="sub">Superset: link an exercise with the next one — do them back to back, rest after the last in the group. Link two in a row for a group of three.</p>
-      <div class="lbl">Add exercise</div>
-      <input id="reSearch" placeholder="Search library…" />
-      <div id="reResults"></div>
+      <button class="btn secondary" id="reAddBtn" type="button">+ Add exercise</button>
       <div style="height:12px"></div>
       <div class="row"><button class="btn" id="reSave" type="button">Save routine</button>
       <button class="btn secondary" id="reCancel" type="button">Cancel</button></div>
@@ -441,17 +467,11 @@ function openRoutineEditor(routine) {
     root.querySelectorAll("[data-ress]").forEach(b => b.onclick = () => {
       ssToggle(draft.items, +b.dataset.ress); draw();
     });
-    $("reSearch").oninput = e => {
-      const q = e.target.value.trim().toLowerCase();
-      const res = q ? state.exercises.filter(x => x.name.toLowerCase().includes(q)).slice(0, 12) : [];
-      $("reResults").innerHTML = res.map(ex => `<div class="exrow">${thumbHTML(ex)}
-        <div class="grow"><div class="nm">${esc(ex.name)}</div><div class="meta">${esc(ex.muscle_group)} · ${esc(ex.equipment)}</div></div>
-        <button class="iconbtn" data-readd="${ex.id}" type="button">+</button></div>`).join("");
-      $("reResults").querySelectorAll("[data-readd]").forEach(b => b.onclick = () => {
-        draft.items.push({ exercise_id: b.dataset.readd, sets: 3, reps: "8-12", superset_group: null });
-        draw();
-      });
-    };
+    $("reAddBtn").onclick = () => openExercisePicker(ex => {
+      draft.items.push({ exercise_id: ex.id, sets: 3, reps: "8-12", superset_group: null });
+      draw();
+      setStatus("reStatus", "Added " + ex.name + ".", "ok");
+    });
     $("reCancel").onclick = () => { root.innerHTML = ""; };
     $("reSave").onclick = async () => {
       if (!draft.name.trim()) { setStatus("reStatus", "Give the routine a name.", "err"); return; }
@@ -544,6 +564,90 @@ $("customAddBtn").onclick = async () => {
   setStatus("customStatus", gif ? "Added " + name + " with its ExerciseDB animation."
                                  : "Added " + name + " (no matching animation — fallback icon).", "ok");
 };
+
+/* Equipment is a real column (seed + custom form). Imported/unknown rows
+   can be "Other" — derive those from name keywords for filtering. */
+function equipOf(ex) {
+  if (ex && ex.equipment && ex.equipment !== "Other") return ex.equipment;
+  const n = (ex && ex.name || "").toLowerCase();
+  if (/smith/.test(n)) return "Smith Machine";
+  if (/ez bar|ez-bar/.test(n)) return "EZ Bar";
+  if (/dumbbell/.test(n)) return "Dumbbell";
+  if (/barbell/.test(n)) return "Barbell";
+  if (/cable|rope pushdown|lat pulldown|face pull/.test(n)) return "Cable";
+  if (/kettlebell/.test(n)) return "Kettlebell";
+  if (/machine|leg press|pec deck|treadmill|elliptical|stair|rowing machine/.test(n)) return "Machine";
+  if (/pull.?up|chin.?up|push.?up|\bdip\b|plank|crunch|sit.?up|hanging|bodyweight/.test(n)) return "Bodyweight";
+  return "Other";
+}
+
+/* ------------------------------------------------- add-exercise picker
+   Full-screen page: search + filter by primary muscle + equipment
+   available, sort name/muscle/equipment. onPick(exercise) adds and the
+   picker closes, returning to the workout / routine builder. */
+function openExercisePicker(onPick) {
+  const pick = { q: "", muscle: "All", equip: "All", sort: "name" };
+  const muscles = ["All", ...MUSCLES.filter(m => state.exercises.some(e => e.muscle_group === m))];
+  const equips = ["All", ...EQUIPMENT.filter(m => state.exercises.some(e => equipOf(e) === m))];
+  function results() {
+    const q = pick.q.trim().toLowerCase();
+    const list = state.exercises.filter(e =>
+      (pick.muscle === "All" || e.muscle_group === pick.muscle) &&
+      (pick.equip === "All" || equipOf(e) === pick.equip) &&
+      (!q || e.name.toLowerCase().includes(q)));
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    if (pick.sort === "muscle") list.sort((a, b) => a.muscle_group.localeCompare(b.muscle_group) || byName(a, b));
+    else if (pick.sort === "equipment") list.sort((a, b) => equipOf(a).localeCompare(equipOf(b)) || byName(a, b));
+    else list.sort(byName);
+    return list;
+  }
+  function draw() {
+    const list = results();
+    $("modalRoot").innerHTML = `<div class="picker" role="dialog" aria-label="Add exercise">
+      <div class="picker-head">
+        <button class="btn secondary small" id="pickBack" type="button">‹ Back</button>
+        <h2>Add exercise</h2>
+      </div>
+      <input id="pickSearch" placeholder="Search exercises…" value="${esc(pick.q)}" />
+      <div class="lbl">Primary muscle</div>
+      <div class="chips">${muscles.map(m =>
+        `<button class="chip ${m === pick.muscle ? "on" : ""}" data-pickmuscle="${m}" type="button">${m}</button>`).join("")}</div>
+      <div class="lbl">Equipment available</div>
+      <div class="chips">${equips.map(m =>
+        `<button class="chip ${m === pick.equip ? "on" : ""}" data-pickequip="${m}" type="button">${m}</button>`).join("")}</div>
+      <div class="lbl">Sort by</div>
+      <select id="pickSort">
+        <option value="name" ${pick.sort === "name" ? "selected" : ""}>Name A–Z</option>
+        <option value="muscle" ${pick.sort === "muscle" ? "selected" : ""}>Primary muscle, then name</option>
+        <option value="equipment" ${pick.sort === "equipment" ? "selected" : ""}>Equipment, then name</option>
+      </select>
+      <div class="status info" aria-live="polite">${list.length} exercise${list.length === 1 ? "" : "s"}</div>
+      <div id="pickList">${list.map(ex => `<div class="exrow">${thumbHTML(ex)}
+        <div class="grow"><div class="nm">${esc(ex.name)}</div>
+        <div class="meta">${esc(ex.muscle_group)} · ${esc(equipOf(ex))}</div></div>
+        <button class="btn small" data-pickadd="${ex.id}" type="button">+ Add</button></div>`).join("")
+        || '<p class="sub">No exercises match those filters.</p>'}</div>
+    </div>`;
+    $("pickBack").onclick = () => { $("modalRoot").innerHTML = ""; };
+    const search = $("pickSearch");
+    search.oninput = e => {
+      pick.q = e.target.value;
+      const pos = search.selectionStart;
+      draw();
+      const s2 = $("pickSearch"); s2.focus(); s2.setSelectionRange(pos, pos);
+    };
+    document.querySelectorAll("[data-pickmuscle]").forEach(c => c.onclick = () => { pick.muscle = c.dataset.pickmuscle; draw(); });
+    document.querySelectorAll("[data-pickequip]").forEach(c => c.onclick = () => { pick.equip = c.dataset.pickequip; draw(); });
+    $("pickSort").onchange = e => { pick.sort = e.target.value; draw(); };
+    document.querySelectorAll("[data-pickadd]").forEach(b => b.onclick = () => {
+      const ex = state.exById[b.dataset.pickadd];
+      $("modalRoot").innerHTML = "";
+      if (ex) onPick(ex);
+    });
+  }
+  draw();
+  $("pickSearch").focus();
+}
 
 /* ----------------------------------------------------------------- session */
 async function startSession(title, items, source) {
@@ -693,9 +797,12 @@ function renderSession() {
   const partnerId = isOwner ? s.partner_id : s.owner_id;
   const ses = (s.session_exercises || []).slice().sort((x, y) => x.position - y.position);
   root.innerHTML = `
-    <div id="restBar"></div>
     <div class="card">
-      <h2 style="margin-bottom:2px">${esc(s.title)}</h2>
+      <div class="row" style="align-items:center">
+        <h2 style="margin:0;flex:1">${esc(s.title)}</h2>
+        <button class="chip ${state.restEnabled ? "on" : ""}" id="restToggle" type="button"
+          aria-pressed="${state.restEnabled}" style="flex:0 0 auto">Rest timer: ${state.restEnabled ? "On" : "Off"}</button>
+      </div>
       <div class="sub">${fmtDate(s.started_at)}${partnerId ? " · with " + esc(a.names[partnerId] || "partner") : ""}</div>
       <div class="lbl">You · ${progressOf(uid)}%</div>
       <div class="bar"><i style="width:${progressOf(uid)}%"></i></div>
@@ -710,11 +817,31 @@ function renderSession() {
     </div>
     ${ses.map((se, i) => sessionExerciseHTML(se, i, ses)).join("")}
     <div class="card"><h3>Add exercise</h3>
-      <input id="sessAddSearch" placeholder="Search library…" />
-      <div id="sessAddResults"></div>
+      <button class="btn secondary" id="sessAddBtn" type="button">+ Add exercise</button>
       <div class="status info" id="sessAddStatus" aria-live="polite"></div>
     </div>`;
   renderRestBar();
+  $("restToggle").onclick = async () => {
+    state.restEnabled = !state.restEnabled;
+    localStorage.setItem("healthy-rest-enabled", state.restEnabled ? "on" : "off");
+    if (!state.restEnabled && s.rest_ends_at && s.rest_started_by === uid) {
+      // my timer: stop it for real; partner's timer just hides on this device
+      s.rest_ends_at = null; state.restForSe = null; state.restForSet = null;
+      await sb.from("sessions").update({ rest_ends_at: null }).eq("id", s.id);
+    }
+    renderSession();
+    setStatus("sessionStatus", state.restEnabled
+      ? "Rest timer on — it starts under the exercise when you check a set."
+      : "Rest timer off — checking sets won't start a timer.", "ok");
+  };
+  $("sessAddBtn").onclick = () => openExercisePicker(async ex => {
+    try {
+      const se = await addSessionExercise(ex.id);
+      setStatus("sessAddStatus", "Added " + ex.name + ".", "ok");
+      const card = document.querySelector(`[data-se="${se.id}"]`);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (err) { setStatus("sessAddStatus", err.message, "err"); }
+  });
   $("finishBtn").onclick = finishSession;
   $("partnerCodeBtn").onclick = async () => {
     if (!s.share_code) {
@@ -726,17 +853,6 @@ function renderSession() {
     $("partnerCodeBox").innerHTML = `<div style="height:12px"></div><div class="code">${esc(s.share_code)}</div>
       <p class="sub" style="text-align:center">Your partner signs in, taps Partner workout on Home, and enters this code.</p>`;
     $("partnerCodeBtn").textContent = "Partner code: " + s.share_code;
-  };
-  $("sessAddSearch").oninput = e => {
-    const q = e.target.value.trim().toLowerCase();
-    const res = q ? state.exercises.filter(x => x.name.toLowerCase().includes(q)).slice(0, 10) : [];
-    $("sessAddResults").innerHTML = res.map(ex => `<div class="exrow">${thumbHTML(ex)}
-      <div class="grow"><div class="nm">${esc(ex.name)}</div><div class="meta">${esc(ex.muscle_group)}</div></div>
-      <button class="iconbtn" data-sessadd="${ex.id}" type="button">+</button></div>`).join("");
-    $("sessAddResults").querySelectorAll("[data-sessadd]").forEach(b => b.onclick = async () => {
-      try { await addSessionExercise(b.dataset.sessadd); }
-      catch (err) { setStatus("sessAddStatus", err.message, "err"); }
-    });
   };
   bindSessionInputs();
 }
@@ -764,6 +880,8 @@ function sessionExerciseHTML(se, idx, ses) {
       <button class="btn secondary small" data-addset="${se.id}" type="button">+ Add set</button>
       <button class="btn secondary small" data-rmset="${se.id}" type="button">− Remove set</button>
     </div>
+    <div class="status info" data-setstatus="${se.id}" aria-live="polite"></div>
+    <div data-restfor="${se.id}"></div>
     ${ses && idx < ses.length - 1 ? ssToggleHTML(linked, `data-sstoggle="${se.id}"`) : ""}
     <div class="status info" data-ssstatus="${se.id}" aria-live="polite"></div>
     ${theirs.length ? `<div class="partner-sets"><div class="who">${esc(partnerName)}</div>
@@ -777,7 +895,9 @@ function setRowHTML(se, l, p) {
     <div class="setno">${l.set_index + 1}${isPR ? '<span class="prbadge">PR</span>' : ""}</div>
     <input inputmode="decimal" placeholder="lb" value="${l.weight_lbs ?? ""}" data-f="weight_lbs" data-set="${l.id}" />
     <input inputmode="numeric" placeholder="reps" value="${l.reps ?? ""}" data-f="reps" data-set="${l.id}" />
-    <button class="check ${l.done ? "done" : ""}" data-check="${l.id}" type="button" aria-label="Mark set done">✓</button>
+    <button class="check ${l.done ? "done" : ""}" data-check="${l.id}" type="button"
+      aria-pressed="${!!l.done}" title="${l.done ? "Tap to undo — fix weight/reps" : "Mark set done"}"
+      aria-label="${l.done ? "Undo set " + (l.set_index + 1) : "Mark set " + (l.set_index + 1) + " done"}">✓</button>
     <div class="settype">${["warmup","normal","drop","failure"].map(t =>
       `<button class="chip ${l.set_type === t ? "on" : ""}" data-settype="${t}" data-set="${l.id}" type="button">${t}</button>`).join("")}</div>
   </div>`;
@@ -794,6 +914,11 @@ async function saveSet(log, patch) {
   const { error } = await sb.from("set_logs")
     .update({ ...patch, updated_at: new Date().toISOString() }).eq("id", log.id);
   if (error) setStatus("sessionStatus", error.message, "err");
+  return error;
+}
+function setSetStatus(seId, msg, kind) {
+  const el = document.querySelector(`[data-setstatus="${seId}"]`);
+  if (el) { el.textContent = msg; el.className = "status " + (kind || "info"); }
 }
 function bindSessionInputs() {
   document.querySelectorAll("[data-set][data-f]").forEach(inp => {
@@ -807,15 +932,30 @@ function bindSessionInputs() {
   document.querySelectorAll("[data-check]").forEach(b => b.onclick = async () => {
     const { se, log } = findSet(b.dataset.check);
     if (!log) return;
-    // pull current input values first
+    // pull current input values first, so edits save with the check/un-check
     document.querySelectorAll(`[data-set="${log.id}"][data-f]`).forEach(inp => {
       const v = inp.value.trim() === "" ? null : Number(inp.value);
       log[inp.dataset.f] = isNaN(v) ? null : v;
     });
     const done = !log.done;
-    await saveSet(log, { done, weight_lbs: log.weight_lbs, reps: log.reps });
-    let msg = null, rest = false;
-    if (done) {
+    b.disabled = true;
+    const err = await saveSet(log, { done, weight_lbs: log.weight_lbs, reps: log.reps });
+    if (err) {
+      log.done = !done; // roll back — DB didn't take it
+      renderSession();
+      setSetStatus(se.id, "Couldn't save: " + err.message, "err");
+      return;
+    }
+    let msg, rest = false;
+    if (!done) {
+      // undo: kill the rest timer this set started, if it's still running
+      if (state.restForSet === log.id && state.active.session.rest_ends_at) {
+        state.active.session.rest_ends_at = null;
+        state.restForSe = null; state.restForSet = null;
+        await sb.from("sessions").update({ rest_ends_at: null }).eq("id", state.active.session.id);
+      }
+      msg = "Set " + (log.set_index + 1) + " unchecked — fix the weight/reps, then tap ✓ to save.";
+    } else {
       const p = state.perf[se.exercise_id];
       const isPR = p && p.pr && +log.weight_lbs > p.pr.w && log.set_type !== "warmup";
       const ses = (state.active.session.session_exercises || []).slice()
@@ -827,14 +967,14 @@ function bindSessionInputs() {
         msg = (isPR ? "New PR — " + log.weight_lbs + " lb. " : "") +
           "Superset: straight to " + nextName + ", no rest.";
       } else {
-        if (isPR)
-          msg = "New PR on " + (state.exById[se.exercise_id] || {}).name + " — " + log.weight_lbs + " lb.";
-        rest = true;
+        msg = isPR ? "New PR on " + (state.exById[se.exercise_id] || {}).name + " — " + log.weight_lbs + " lb."
+                   : "Set " + (log.set_index + 1) + " done. Tap ✓ again to undo.";
+        rest = state.restEnabled;
       }
     }
     renderSession();
-    if (msg) setStatus("sessionStatus", msg, "ok");
-    if (rest) startRest();
+    setSetStatus(se.id, msg, "ok");
+    if (rest) startRest(se.id, log.id);
   });
   document.querySelectorAll("[data-settype]").forEach(b => b.onclick = async () => {
     const { log } = findSet(b.dataset.set);
@@ -908,30 +1048,54 @@ async function addSessionExercise(exerciseId) {
   se.set_logs = logs;
   s.session_exercises.push(se);
   renderSession();
+  return se;
 }
-/* rest timer — shared via sessions.rest_ends_at */
-async function startRest() {
+/* rest timer — shared via sessions.rest_ends_at; shown under the exercise
+   you just checked (last in the group for supersets). state.restForSe is
+   local; for a partner-started/resumed timer we infer the exercise from
+   the most recently completed set. */
+async function startRest(seId, setId) {
+  if (!state.restEnabled) return;
   const s = state.active.session;
   const ends = new Date(Date.now() + (s.rest_seconds || 90) * 1000).toISOString();
   s.rest_ends_at = ends; s.rest_started_by = state.user.id;
+  state.restForSe = seId || null; state.restForSet = setId || null;
   await sb.from("sessions").update({ rest_ends_at: ends, rest_started_by: state.user.id }).eq("id", s.id);
   renderRestBar();
 }
 async function adjustRest(deltaSec) {
   const s = state.active.session;
-  if (deltaSec === null) { s.rest_ends_at = null; }
+  if (deltaSec === null) { s.rest_ends_at = null; state.restForSe = null; state.restForSet = null; }
   else s.rest_ends_at = new Date(new Date(s.rest_ends_at).getTime() + deltaSec * 1000).toISOString();
   await sb.from("sessions").update({ rest_ends_at: s.rest_ends_at }).eq("id", s.id);
   renderRestBar();
 }
+function restTargetSe() {
+  const ses = (state.active.session.session_exercises || []).slice()
+    .sort((x, y) => x.position - y.position);
+  if (state.restForSe && ses.some(se => se.id === state.restForSe)) return state.restForSe;
+  // partner timer / resumed: exercise of the latest done set (timer starter first)
+  let best = null;
+  for (const se of ses) for (const l of se.set_logs || []) {
+    if (!l.done) continue;
+    const t = new Date(l.updated_at || 0).getTime();
+    const mine = l.user_id === state.active.session.rest_started_by;
+    if (!best || (mine && !best.mine) || (mine === best.mine && t > best.t))
+      best = { seId: se.id, t, mine };
+  }
+  return best ? best.seId : (ses[0] && ses[0].id);
+}
 function renderRestBar() {
-  const bar = $("restBar"); if (!bar || !state.active) return;
   clearInterval(state.restTick);
+  document.querySelectorAll("[data-restfor]").forEach(el => el.innerHTML = "");
+  if (!state.active || !state.restEnabled) return;
   const s = state.active.session;
-  if (!s.rest_ends_at || new Date(s.rest_ends_at) <= new Date()) { bar.innerHTML = ""; return; }
+  if (!s.rest_ends_at || new Date(s.rest_ends_at) <= new Date()) return;
+  const host = document.querySelector(`[data-restfor="${restTargetSe()}"]`);
+  if (!host) return;
   const who = s.rest_started_by === state.user.id ? "Rest" :
     "Rest · " + (state.active.names[s.rest_started_by] || "partner") + "'s timer";
-  bar.innerHTML = `<div class="timerbar"><div class="lbl" style="margin:0">${esc(who)}</div>
+  host.innerHTML = `<div class="timerbar"><div class="lbl" style="margin:0">${esc(who)}</div>
     <div class="t" id="restCount">--</div>
     <div class="row"><button class="btn secondary small" id="restMinus" type="button">−15s</button>
     <button class="btn secondary small" id="restPlus" type="button">+30s</button>
@@ -940,7 +1104,7 @@ function renderRestBar() {
     const left = Math.max(0, Math.round((new Date(s.rest_ends_at) - Date.now()) / 1000));
     const el = $("restCount");
     if (el) el.textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
-    if (left <= 0) { clearInterval(state.restTick); bar.innerHTML = ""; }
+    if (left <= 0) { clearInterval(state.restTick); host.innerHTML = ""; }
   };
   tick(); state.restTick = setInterval(tick, 500);
   $("restMinus").onclick = () => adjustRest(-15);
