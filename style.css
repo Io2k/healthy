@@ -89,7 +89,14 @@ nav.tabs .ic{display:block;font-size:20px;line-height:1.2}
 .cal div.hit{background:var(--accent2);color:#fff;font-weight:800}
 .cal div.today{outline:2px solid var(--accent)}
 details.hist{border-bottom:1px solid var(--line);padding:10px 0}
-details.hist summary{cursor:pointer;font-weight:700;list-style:none}
+details.hist summary{cursor:pointer;font-weight:700;list-style:none;
+  display:flex;align-items:center;gap:10px}
+.histtitle{flex:1;min-width:0}
+.histdel{flex:none;background:none;border:1px solid #6e2b33;color:#ffb4ae;
+  border-radius:999px;padding:5px 12px;font-size:13px;font-weight:700}
+.confirmbox{background:#2a1a1e;border:1px solid #6e2b33;border-radius:12px;
+  padding:12px;margin:8px 0 12px;font-size:14.5px}
+.confirmbox .row{margin-top:10px}
 details.hist summary::-webkit-details-marker{display:none}
 .kv{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px dashed var(--line);font-size:14.5px}
 .kv:last-child{border-bottom:0}

@@ -18,7 +18,7 @@ const state = {
   genFocus: "Full Body", genTime: 45, genDraft: null, exMuscle: "All",
   realtime: null, pollTimer: null, restTick: null,
   restEnabled: localStorage.getItem("healthy-rest-enabled") !== "off",
-  restForSe: null, restForSet: null
+  restForSe: null, restForSet: null, histStatus: ""
 };
 
 /* ------------------------------------------------------------ built-ins */
@@ -812,6 +812,9 @@ function renderSession() {
         <button class="btn secondary" id="partnerCodeBtn" type="button">${s.share_code ? "Partner code: " + esc(s.share_code) : "Partner code"}</button>
         <button class="btn" id="finishBtn" type="button">Finish workout</button>
       </div>
+      <div style="height:8px"></div>
+      <button class="btn danger" id="discardBtn" type="button">${isOwner ? "Discard workout" : "Leave workout"}</button>
+      <div id="discardBox"></div>
       <div id="partnerCodeBox"></div>
       <div class="status info" id="sessionStatus" aria-live="polite"></div>
     </div>
@@ -843,6 +846,43 @@ function renderSession() {
     } catch (err) { setStatus("sessAddStatus", err.message, "err"); }
   });
   $("finishBtn").onclick = finishSession;
+  $("discardBtn").onclick = () => {
+    const box = $("discardBox");
+    box.innerHTML = `<div class="confirmbox"><span>${isOwner
+      ? "Discard “" + esc(s.title) + "”? The whole workout" +
+        (partnerId ? " — including your partner's sets" : "") + " is deleted. This can't be undone."
+      : "Leave “" + esc(s.title) + "”? It stays in " +
+        esc(a.names[s.owner_id] || "your partner") + "'s history; you just drop out."}</span>
+      <div class="row"><button class="btn danger small" id="discardYes" type="button">${isOwner ? "Discard" : "Leave"}</button>
+      <button class="btn secondary small" id="discardNo" type="button">Cancel</button></div></div>`;
+    $("discardNo").onclick = () => { box.innerHTML = ""; };
+    $("discardYes").onclick = async () => {
+      $("discardYes").disabled = true;
+      try {
+        if (isOwner) {
+          // session_exercises + set_logs cascade-delete with the session row
+          const { data, error } = await sb.from("sessions").delete()
+            .eq("id", s.id).eq("owner_id", uid).select("id");
+          if (error) throw error;
+          if (!data || !data.length) throw new Error("Couldn't delete — it may already be gone.");
+        } else {
+          const { error } = await sb.from("sessions")
+            .update({ partner_id: null }).eq("id", s.id);
+          if (error) throw error;
+        }
+        stopSync();
+        state.active = null;
+        await loadHistory();
+        renderHome(); renderStats(); renderSession(); resumeActive();
+        showView("home");
+        setStatus("homeStatus", isOwner
+          ? "Discarded “" + s.title + "”." : "Left “" + s.title + "”.", "ok");
+      } catch (err) {
+        box.innerHTML = "";
+        setStatus("sessionStatus", err.message || String(err), "err");
+      }
+    };
+  };
   $("partnerCodeBtn").onclick = async () => {
     if (!s.share_code) {
       const code = shareCode();
@@ -1247,16 +1287,56 @@ function renderStats() {
         <div class="meta">${fmtDate(x.pr.date)}</div></div><b>${x.pr.w} × ${x.pr.r}</b></div>`).join("")
         : '<p class="sub">No PRs yet.</p>'}</div>
     <div class="card"><h2>History</h2>
-      ${finished.slice(0, 60).map(s => `<details class="hist"><summary>${esc(s.title)}
-        <span class="sub">· ${fmtDate(s.started_at)} · ${Math.round(vol(s)).toLocaleString()} lb</span></summary>
+      ${state.histStatus ? `<div class="status ok" aria-live="polite">${esc(state.histStatus)}</div>` : ""}
+      ${finished.slice(0, 60).map(s => `<div class="histwrap">
+        <details class="hist"><summary><span class="histtitle">${esc(s.title)}
+        <span class="sub">· ${fmtDate(s.started_at)} · ${Math.round(vol(s)).toLocaleString()} lb</span></span>${
+        s.owner_id === uid
+          ? `<button class="histdel" data-histdel="${s.id}" type="button"
+              aria-label="Delete ${esc(s.title)}">Delete</button>` : ""}</summary>
         ${(s.session_exercises || []).slice().sort((a,b)=>a.position-b.position).map(se => {
           const ex = state.exById[se.exercise_id];
           const sets = (se.set_logs || []).filter(l => l.user_id === uid)
             .sort((a,b)=>a.set_index-b.set_index)
             .map(l => `${l.weight_lbs ?? "—"}×${l.reps ?? "—"}${l.set_type !== "normal" ? " (" + l.set_type + ")" : ""}`).join(", ");
           return `<div class="kv"><span>${esc(ex ? ex.name : "Exercise")}</span><b>${esc(sets)}</b></div>`;
-        }).join("")}</details>`).join("") || '<p class="sub">No finished workouts yet.</p>'}
+        }).join("")}</details>
+        <div class="hidden" data-histconfirm="${s.id}"></div></div>`).join("")
+        || '<p class="sub">No finished workouts yet.</p>'}
     </div>`;
+  // delete a finished workout (own sessions only; RLS enforces owner delete,
+  // session_exercises + set_logs cascade with the session row)
+  root.querySelectorAll("[data-histdel]").forEach(btn => btn.onclick = e => {
+    e.preventDefault(); e.stopPropagation();
+    const s = finished.find(x => x.id === btn.dataset.histdel); if (!s) return;
+    const box = root.querySelector(`[data-histconfirm="${s.id}"]`); if (!box) return;
+    box.innerHTML = `<div class="confirmbox"><span>Delete this workout?
+      “${esc(s.title)}” · ${fmtDate(s.started_at)} — this can't be undone.</span>
+      <div class="row"><button class="btn danger small" data-histdel-yes type="button">Delete</button>
+      <button class="btn secondary small" data-histdel-no type="button">Cancel</button></div>
+      <div class="status info" data-histdel-status aria-live="polite"></div></div>`;
+    box.classList.remove("hidden");
+    box.querySelector("[data-histdel-no]").onclick = () => {
+      box.classList.add("hidden"); box.innerHTML = "";
+    };
+    box.querySelector("[data-histdel-yes]").onclick = async ev => {
+      ev.target.disabled = true;
+      const st = box.querySelector("[data-histdel-status]");
+      st.textContent = "Deleting…";
+      const { data, error } = await sb.from("sessions").delete()
+        .eq("id", s.id).eq("owner_id", uid).select("id");
+      if (error || !data || !data.length) {
+        ev.target.disabled = false;
+        st.className = "status err";
+        st.textContent = error ? error.message
+          : "Couldn't delete — it may already be gone.";
+        return;
+      }
+      state.histStatus = "Deleted “" + s.title + "” (" + fmtDate(s.started_at) + ").";
+      await loadHistory();
+      renderHome(); renderStats();
+    };
+  });
 }
 
 /* ------------------------------------------------------------ Hevy import

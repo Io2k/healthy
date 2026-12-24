@@ -1,5 +1,8 @@
 # Healthy — Changelog
 
+## Dec 24, 2026
+- **Delete a workout:** every workout in Stats → History now has a Delete button (with an inline confirm), and an in-progress workout can be discarded from the Workout tab. Handy for removing a quick test entry.
+
 ## Dec 22, 2026
 - **Stats bar:** the home screen now opens with your day streak, workouts this week, and all-time total, with a Stats link.
 - **Undo a set:** tap a set's ✓ again to un-check it, fix the weight or reps, then tap ✓ to save.
