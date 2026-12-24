@@ -1,6 +1,7 @@
 # Healthy — Changelog
 
 ## Dec 24, 2026
+- **History groups:** Stats → History now collapses into Last week (open by default), Last month, and Older, each with a workout count — tap a heading to expand or collapse it.
 - **Delete a workout:** every workout in Stats → History now has a Delete button (with an inline confirm), and an in-progress workout can be discarded from the Workout tab. Handy for removing a quick test entry.
 
 ## Dec 22, 2026

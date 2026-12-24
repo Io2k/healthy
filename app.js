@@ -18,7 +18,8 @@ const state = {
   genFocus: "Full Body", genTime: 45, genDraft: null, exMuscle: "All",
   realtime: null, pollTimer: null, restTick: null,
   restEnabled: localStorage.getItem("healthy-rest-enabled") !== "off",
-  restForSe: null, restForSet: null, histStatus: ""
+  restForSe: null, restForSet: null, histStatus: "",
+  histGroups: { week: true, month: false, older: false }
 };
 
 /* ------------------------------------------------------------ built-ins */
@@ -1267,6 +1268,39 @@ function renderStats() {
   const prs = Object.entries(state.perf).filter(([, p]) => p.pr)
     .map(([id, p]) => ({ ex: state.exById[id], pr: p.pr }))
     .filter(x => x.ex).sort((a, b) => b.pr.w - a.pr.w).slice(0, 20);
+  // history groups by local calendar day: last week (0-7 days ago),
+  // last month (8-30 days ago), older (>30 days). Open/closed state lives
+  // in state.histGroups so it survives re-renders (e.g. after a delete).
+  const dayStart = d => { const x = new Date(d); x.setHours(0,0,0,0); return x; };
+  const todayStart = dayStart(now);
+  const ageDays = s => Math.round((todayStart - dayStart(s.started_at)) / 864e5);
+  const histEntry = s => `<div class="histwrap">
+        <details class="hist"><summary><span class="histtitle">${esc(s.title)}
+        <span class="sub">· ${fmtDate(s.started_at)} · ${Math.round(vol(s)).toLocaleString()} lb</span></span>${
+        s.owner_id === uid
+          ? `<button class="histdel" data-histdel="${s.id}" type="button"
+              aria-label="Delete ${esc(s.title)}">Delete</button>` : ""}</summary>
+        ${(s.session_exercises || []).slice().sort((a,b)=>a.position-b.position).map(se => {
+          const ex = state.exById[se.exercise_id];
+          const sets = (se.set_logs || []).filter(l => l.user_id === uid)
+            .sort((a,b)=>a.set_index-b.set_index)
+            .map(l => `${l.weight_lbs ?? "—"}×${l.reps ?? "—"}${l.set_type !== "normal" ? " (" + l.set_type + ")" : ""}`).join(", ");
+          return `<div class="kv"><span>${esc(ex ? ex.name : "Exercise")}</span><b>${esc(sets)}</b></div>`;
+        }).join("")}</details>
+        <div class="hidden" data-histconfirm="${s.id}"></div></div>`;
+  const histGroups = [
+    { key: "week", label: "Last week", items: finished.filter(s => ageDays(s) <= 7) },
+    { key: "month", label: "Last month", items: finished.filter(s => ageDays(s) > 7 && ageDays(s) <= 30) },
+    { key: "older", label: "Older", items: finished.filter(s => ageDays(s) > 30) }
+  ].filter(g => g.items.length);
+  const histHTML = histGroups.length ? histGroups.map(g => `
+      <details class="histgroup" data-histgroup="${g.key}"${state.histGroups[g.key] ? " open" : ""}>
+        <summary><span class="histchev" aria-hidden="true">›</span>
+        <span class="histgrouplabel">${g.label}</span>
+        <span class="histcount">${g.items.length} workout${g.items.length === 1 ? "" : "s"}</span></summary>
+        ${g.items.map(histEntry).join("")}
+      </details>`).join("")
+    : '<p class="sub">No finished workouts yet.</p>';
   root.innerHTML = `
     <div class="card"><h2>This month</h2>
       <div class="kv"><span>Workouts (all time)</span><b>${finished.length}</b></div>
@@ -1288,22 +1322,11 @@ function renderStats() {
         : '<p class="sub">No PRs yet.</p>'}</div>
     <div class="card"><h2>History</h2>
       ${state.histStatus ? `<div class="status ok" aria-live="polite">${esc(state.histStatus)}</div>` : ""}
-      ${finished.slice(0, 60).map(s => `<div class="histwrap">
-        <details class="hist"><summary><span class="histtitle">${esc(s.title)}
-        <span class="sub">· ${fmtDate(s.started_at)} · ${Math.round(vol(s)).toLocaleString()} lb</span></span>${
-        s.owner_id === uid
-          ? `<button class="histdel" data-histdel="${s.id}" type="button"
-              aria-label="Delete ${esc(s.title)}">Delete</button>` : ""}</summary>
-        ${(s.session_exercises || []).slice().sort((a,b)=>a.position-b.position).map(se => {
-          const ex = state.exById[se.exercise_id];
-          const sets = (se.set_logs || []).filter(l => l.user_id === uid)
-            .sort((a,b)=>a.set_index-b.set_index)
-            .map(l => `${l.weight_lbs ?? "—"}×${l.reps ?? "—"}${l.set_type !== "normal" ? " (" + l.set_type + ")" : ""}`).join(", ");
-          return `<div class="kv"><span>${esc(ex ? ex.name : "Exercise")}</span><b>${esc(sets)}</b></div>`;
-        }).join("")}</details>
-        <div class="hidden" data-histconfirm="${s.id}"></div></div>`).join("")
-        || '<p class="sub">No finished workouts yet.</p>'}
+      ${histHTML}
     </div>`;
+  // remember group open/closed across re-renders (delete, refresh)
+  root.querySelectorAll("[data-histgroup]").forEach(d =>
+    d.addEventListener("toggle", () => { state.histGroups[d.dataset.histgroup] = d.open; }));
   // delete a finished workout (own sessions only; RLS enforces owner delete,
   // session_exercises + set_logs cascade with the session row)
   root.querySelectorAll("[data-histdel]").forEach(btn => btn.onclick = e => {
