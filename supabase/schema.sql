@@ -382,3 +382,9 @@ insert into public.exercises (name, muscle_group, equipment, pattern, gif_url) v
   ('Tibialis Raise', 'Calves', 'Bodyweight', 'calf', null),
   ('Wrist Roller', 'Forearms', 'Other', 'arms', 'https://static.exercisedb.dev/media/bd5b860.gif')
 on conflict do nothing;
+
+-- Keep-alive: anon may read seed exercises only (owner_id is null),
+-- so daily REST reads count as activity vs free-tier pausing. Added Dec 24, 2026.
+grant select on public.exercises to anon;
+drop policy if exists "exercises seed read anon" on public.exercises;
+create policy "exercises seed read anon" on public.exercises for select to anon using (owner_id is null);
