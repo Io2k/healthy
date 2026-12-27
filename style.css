@@ -151,3 +151,7 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px 10px 8px
 .sblink{margin-left:auto;background:none;border:0;color:var(--accent);
   font:inherit;font-size:16px;font-weight:800;padding:4px 0 4px 8px;cursor:pointer}
 @media (max-width:400px){.statsbar{gap:11px;padding:14px}.sbstat{font-size:13.5px}.sbstat b{font-size:17px}}
+
+/* per-exercise notes (Dec 27, 2026) */
+.notewrap{margin-top:8px}
+.notewrap textarea{resize:vertical;min-height:64px}

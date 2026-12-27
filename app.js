@@ -19,7 +19,7 @@ const state = {
   realtime: null, pollTimer: null, restTick: null,
   restEnabled: localStorage.getItem("healthy-rest-enabled") !== "off",
   restForSe: null, restForSet: null, histStatus: "",
-  histGroups: { week: true, month: false, older: false }
+  histGroups: { week: true, month: false, older: false }, noteOpen: {}
 };
 
 /* ------------------------------------------------------------ built-ins */
@@ -222,7 +222,7 @@ async function loadAll() {
 async function loadHistory() {
   const uid = state.user.id;
   const { data } = await sb.from("sessions")
-    .select("*, session_exercises(id, exercise_id, position, superset_group, set_logs(*))")
+    .select("*, session_exercises(*, set_logs(*))")
     .or(`owner_id.eq.${uid},partner_id.eq.${uid}`)
     .order("started_at", { ascending: false }).limit(400);
   state.history = data || [];
@@ -586,7 +586,7 @@ function equipOf(ex) {
    Full-screen page: search + filter by primary muscle + equipment
    available, sort name/muscle/equipment. onPick(exercise) adds and the
    picker closes, returning to the workout / routine builder. */
-function openExercisePicker(onPick) {
+function openExercisePicker(onPick, title) {
   const pick = { q: "", muscle: "All", equip: "All", sort: "name" };
   const muscles = ["All", ...MUSCLES.filter(m => state.exercises.some(e => e.muscle_group === m))];
   const equips = ["All", ...EQUIPMENT.filter(m => state.exercises.some(e => equipOf(e) === m))];
@@ -607,7 +607,7 @@ function openExercisePicker(onPick) {
     $("modalRoot").innerHTML = `<div class="picker" role="dialog" aria-label="Add exercise">
       <div class="picker-head">
         <button class="btn secondary small" id="pickBack" type="button">‹ Back</button>
-        <h2>Add exercise</h2>
+        <h2>${esc(title || "Add exercise")}</h2>
       </div>
       <input id="pickSearch" placeholder="Search exercises…" value="${esc(pick.q)}" />
       <div class="lbl">Primary muscle</div>
@@ -694,10 +694,11 @@ async function resumeActive() {
 }
 async function openSession(sessionId) {
   const { data, error } = await sb.from("sessions")
-    .select("*, session_exercises(id, exercise_id, position, superset_group, set_logs(*))")
+    .select("*, session_exercises(*, set_logs(*))")
     .eq("id", sessionId).single();
   if (error) throw error;
   state.active = { session: data };
+  mergeLocalNotes(data);
   // partner names
   const ids = [data.owner_id, data.partner_id].filter(Boolean);
   const { data: profs } = await sb.from("profiles").select("id, display_name").in("id", ids);
@@ -921,6 +922,20 @@ function sessionExerciseHTML(se, idx, ses) {
       <button class="btn secondary small" data-addset="${se.id}" type="button">+ Add set</button>
       <button class="btn secondary small" data-rmset="${se.id}" type="button">− Remove set</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn secondary small" data-replaceex="${se.id}" type="button">⇄ Replace</button>
+      <button class="btn secondary small" data-noteex="${se.id}" type="button" aria-expanded="${!!state.noteOpen[se.id]}">${state.noteOpen[se.id] ? "Hide note" : (se.note ? "📝 Note ✓" : "📝 Note")}</button>
+      <button class="btn danger small" data-removeex="${se.id}" type="button">Remove</button>
+    </div>
+    <div data-confirmbox="${se.id}"></div>
+    ${state.noteOpen[se.id] ? `<div class="notewrap">
+      <textarea data-noteinput="${se.id}" rows="3" placeholder="Note for ${esc(ex.name)}…">${esc(se.note || "")}</textarea>
+      <div class="row" style="margin-top:6px">
+        <button class="btn small" data-notesave="${se.id}" type="button">Save note</button>
+        <button class="btn secondary small" data-notehide="${se.id}" type="button">Hide</button>
+      </div>
+      <div class="status info" data-notestatus="${se.id}" aria-live="polite"></div>
+    </div>` : ""}
     <div class="status info" data-setstatus="${se.id}" aria-live="polite"></div>
     <div data-restfor="${se.id}"></div>
     ${ses && idx < ses.length - 1 ? ssToggleHTML(linked, `data-sstoggle="${se.id}"`) : ""}
@@ -1075,6 +1090,158 @@ function bindSessionInputs() {
       el.className = "status ok";
     }
   });
+  const seById = id => state.active.session.session_exercises.find(x => x.id === id);
+  document.querySelectorAll("[data-replaceex]").forEach(b => b.onclick = () => {
+    const se = seById(b.dataset.replaceex); if (!se) return;
+    const oldName = (state.exById[se.exercise_id] || {}).name || "exercise";
+    openExercisePicker(newEx => {
+      const doIt = () => replaceSessionExercise(se, newEx)
+        .catch(err => setSetStatus(se.id, err.message || String(err), "err"));
+      const logged = loggedSets(se, true).length;
+      if (logged) confirmInCard(se.id,
+        "Replace " + esc(oldName) + " with " + esc(newEx.name) + "? Your " + logged +
+        " logged set" + (logged === 1 ? "" : "s") + " will be discarded and fresh sets started.",
+        "Replace", doIt);
+      else doIt();
+    }, "Replace " + oldName);
+  });
+  document.querySelectorAll("[data-removeex]").forEach(b => b.onclick = () => {
+    const se = seById(b.dataset.removeex); if (!se) return;
+    const name = (state.exById[se.exercise_id] || {}).name || "exercise";
+    const logged = loggedSets(se, false).length;
+    if (logged) confirmInCard(se.id,
+      "Remove " + esc(name) + "? " + logged + " logged set" + (logged === 1 ? "" : "s") +
+      " will be deleted with it.", "Remove", () => removeSessionExercise(se));
+    else removeSessionExercise(se)
+      .catch(err => setSetStatus(se.id, err.message || String(err), "err"));
+  });
+  document.querySelectorAll("[data-noteex]").forEach(b => b.onclick = () => {
+    const id = b.dataset.noteex;
+    state.noteOpen[id] = !state.noteOpen[id];
+    renderSession();
+    if (state.noteOpen[id]) {
+      const ta = document.querySelector(`[data-noteinput="${id}"]`);
+      if (ta) ta.focus();
+    }
+  });
+  document.querySelectorAll("[data-notehide]").forEach(b => b.onclick = () => {
+    state.noteOpen[b.dataset.notehide] = false; renderSession();
+  });
+  document.querySelectorAll("[data-notesave]").forEach(b => b.onclick = async () => {
+    const se = seById(b.dataset.notesave); if (!se) return;
+    const ta = document.querySelector(`[data-noteinput="${se.id}"]`);
+    const note = ta ? ta.value.trim() : "";
+    b.disabled = true;
+    const inDb = await saveExerciseNote(se, note);
+    const st = document.querySelector(`[data-notestatus="${se.id}"]`);
+    if (st) {
+      st.textContent = note
+        ? (inDb ? "Note saved." : "Note saved on this device.")
+        : "Note cleared.";
+      st.className = "status ok";
+    }
+    b.disabled = false;
+  });
+}
+/* ---- replace / remove / notes (Dec 27, 2026) ---- */
+function loggedSets(se, mineOnly) {
+  return (se.set_logs || []).filter(l =>
+    (!mineOnly || l.user_id === state.user.id) &&
+    (l.done || l.weight_lbs != null || l.reps != null));
+}
+function localNotes() {
+  try { return JSON.parse(localStorage.getItem("healthy-notes") || "{}"); }
+  catch (e) { return {}; }
+}
+function saveLocalNote(seId, note, ts) {
+  const all = localNotes();
+  if (note) all[seId] = { note, ts }; else delete all[seId];
+  try { localStorage.setItem("healthy-notes", JSON.stringify(all)); } catch (e) {}
+}
+/* Notes live in session_exercises.note (+ note_updated_at, never shown).
+   Until that migration runs, notes fall back to this device and merge
+   back in on load; the next save after migration pushes them to the DB. */
+function mergeLocalNotes(session) {
+  const all = localNotes();
+  for (const se of session.session_exercises || []) {
+    const loc = all[se.id];
+    if (!loc) continue;
+    const dbTs = se.note_updated_at ? new Date(se.note_updated_at).getTime() : 0;
+    if (!se.note || new Date(loc.ts).getTime() > dbTs) {
+      se.note = loc.note; se.note_updated_at = loc.ts; se._noteLocal = true;
+    } else saveLocalNote(se.id, null);
+  }
+}
+async function saveExerciseNote(se, note) {
+  const ts = new Date().toISOString();
+  se.note = note || null; se.note_updated_at = ts;
+  const { error } = await sb.from("session_exercises")
+    .update({ note: note || null, note_updated_at: ts }).eq("id", se.id);
+  if (error) { // note columns not migrated yet — keep it on this device
+    se._noteLocal = true; saveLocalNote(se.id, note, ts);
+    return false;
+  }
+  se._noteLocal = false; saveLocalNote(se.id, null);
+  return true;
+}
+function confirmInCard(seId, text, yesLabel, onYes) {
+  const box = document.querySelector(`[data-confirmbox="${seId}"]`);
+  if (!box) { onYes(); return; }
+  box.innerHTML = `<div class="confirmbox"><span>${text}</span>
+    <div class="row"><button class="btn danger small" data-confirmyes type="button">${yesLabel}</button>
+    <button class="btn secondary small" data-confirmno type="button">Cancel</button></div></div>`;
+  box.querySelector("[data-confirmno]").onclick = () => { box.innerHTML = ""; };
+  box.querySelector("[data-confirmyes]").onclick = async ev => {
+    ev.target.disabled = true;
+    try { await onYes(); }
+    catch (err) { box.innerHTML = ""; setSetStatus(seId, err.message || String(err), "err"); }
+  };
+}
+async function replaceSessionExercise(se, newEx) {
+  const s = state.active.session, uid = state.user.id;
+  const oldName = (state.exById[se.exercise_id] || {}).name || "exercise";
+  const nSets = Math.max(1, mySets(se).length || 3);
+  const { error } = await sb.from("session_exercises")
+    .update({ exercise_id: newEx.id }).eq("id", se.id);
+  if (error) throw error;
+  // fresh sets for me; partner's own set rows are theirs and stay
+  const { error: e2 } = await sb.from("set_logs").delete()
+    .eq("session_exercise_id", se.id).eq("user_id", uid);
+  if (e2) throw e2;
+  const rows = Array.from({ length: nSets }, (_, i) => ({
+    session_id: s.id, session_exercise_id: se.id, user_id: uid, set_index: i }));
+  const { data: logs, error: e3 } = await sb.from("set_logs").insert(rows).select();
+  if (e3) throw e3;
+  se.exercise_id = newEx.id;
+  se.set_logs = (se.set_logs || []).filter(l => l.user_id !== uid).concat(logs);
+  if (state.restForSe === se.id) { state.restForSe = null; state.restForSet = null; }
+  renderSession();
+  setSetStatus(se.id, "Replaced " + oldName + " with " + newEx.name + " — fresh sets.", "ok");
+  const card = document.querySelector(`[data-se="${se.id}"]`);
+  if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+async function removeSessionExercise(se) {
+  const s = state.active.session;
+  const name = (state.exById[se.exercise_id] || {}).name || "Exercise";
+  const { error } = await sb.from("session_exercises").delete().eq("id", se.id);
+  if (error) throw error;
+  saveLocalNote(se.id, null);
+  s.session_exercises = (s.session_exercises || []).filter(x => x.id !== se.id);
+  // re-pack positions + superset groups (a group of one unlinks)
+  const ses = s.session_exercises.slice().sort((x, y) => x.position - y.position);
+  ssNormalize(ses);
+  for (let i = 0; i < ses.length; i++) {
+    if (ses[i].position === i) continue;
+    ses[i].position = i;
+    await sb.from("session_exercises")
+      .update({ position: i, superset_group: ses[i].superset_group }).eq("id", ses[i].id);
+  }
+  for (const x of ses)
+    await sb.from("session_exercises")
+      .update({ superset_group: x.superset_group }).eq("id", x.id);
+  if (state.restForSe === se.id) { state.restForSe = null; state.restForSet = null; }
+  renderSession();
+  setStatus("sessionStatus", "Removed " + name + " from this workout.", "ok");
 }
 async function addSessionExercise(exerciseId) {
   const s = state.active.session;
@@ -1183,6 +1350,8 @@ function startSync() {
           filter: "session_id=eq." + sid }, () => refreshSession())
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "session_exercises",
           filter: "session_id=eq." + sid }, () => refreshSession())
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "session_exercises",
+          filter: "session_id=eq." + sid }, () => refreshSession())
       .subscribe();
   } catch (e) { /* polling covers it */ }
   state.pollTimer = setInterval(refreshSession, 6000);
@@ -1208,15 +1377,16 @@ function applyRemoteSet(payload) {
 async function refreshSession() {
   if (!state.active) return;
   // don't clobber inputs the user is typing in
-  if (document.activeElement && document.activeElement.tagName === "INPUT"
+  if (document.activeElement && ["INPUT","TEXTAREA"].includes(document.activeElement.tagName)
       && document.activeElement.closest("#view-session")) return;
   const sid = state.active.session.id;
   const { data, error } = await sb.from("sessions")
-    .select("*, session_exercises(id, exercise_id, position, superset_group, set_logs(*))")
+    .select("*, session_exercises(*, set_logs(*))")
     .eq("id", sid).single();
   if (error || !data) return;
   const names = state.active.names;
   state.active = { session: data, names };
+  mergeLocalNotes(data);
   if (data.partner_id && !names[data.partner_id]) {
     const { data: p } = await sb.from("profiles").select("id, display_name").eq("id", data.partner_id).maybeSingle();
     if (p) names[p.id] = p.display_name;

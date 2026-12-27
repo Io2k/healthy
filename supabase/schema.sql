@@ -388,3 +388,8 @@ on conflict do nothing;
 grant select on public.exercises to anon;
 drop policy if exists "exercises seed read anon" on public.exercises;
 create policy "exercises seed read anon" on public.exercises for select to anon using (owner_id is null);
+
+-- Per-exercise notes (Dec 27, 2026): note text + when it was saved.
+-- The timestamp is stored for later use and not displayed in the app.
+alter table public.session_exercises add column if not exists note text;
+alter table public.session_exercises add column if not exists note_updated_at timestamptz;

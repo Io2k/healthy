@@ -1,5 +1,10 @@
 # Healthy — Changelog
 
+## Dec 27, 2026
+- **Replace exercise:** mid-workout, swap any exercise for another from the full picker — fresh sets, with a confirm first if logged sets would be discarded.
+- **Remove exercise:** take an exercise out of the active workout (confirm only if sets are logged); superset links re-pack around the gap.
+- **Exercise notes:** each exercise in a workout has a show/hide note. Notes save with a timestamp kept behind the scenes (not displayed).
+
 ## Dec 24, 2026
 - **History groups:** Stats → History now collapses into Last week (open by default), Last month, and Older, each with a workout count — tap a heading to expand or collapse it.
 - **Delete a workout:** every workout in Stats → History now has a Delete button (with an inline confirm), and an in-progress workout can be discarded from the Workout tab. Handy for removing a quick test entry.
